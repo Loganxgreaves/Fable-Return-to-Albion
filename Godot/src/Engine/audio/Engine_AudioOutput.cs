@@ -81,6 +81,12 @@ public partial class Engine_AudioOutput : Node
 		// its own, empty ring.
 		string? library = Engine_NativeLibraries.LoadedPath(BridgeLibrary)
 			?? (Refii.Core.Engine_Platform.IsAndroid ? AndroidBridgePath() : null);  // Engine_AudioOutput.Android.cs
+
+		// macOS builds this node during shader warm-up, before the first bridge P/Invoke, so the
+		// map above is still empty there. Load it through the same search the resolver uses —
+		// and record the file, so Godot opens THAT one and not a second copy.
+		if (library is null && Engine_NativeLibraries.TryEnsureLoaded(BridgeLibrary))
+			library = Engine_NativeLibraries.LoadedPath(BridgeLibrary);
 		if (library is null)
 		{
 			GD.PushError("[audio] the host bridge is not loaded, so the guest's output cannot be installed");

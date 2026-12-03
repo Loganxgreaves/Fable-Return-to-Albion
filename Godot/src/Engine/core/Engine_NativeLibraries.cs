@@ -53,6 +53,34 @@ public static partial class Engine_NativeLibraries
 	}
 
 	/// <summary>
+	/// Loads a library through the same search <see cref="Resolve"/> uses, so
+	/// <see cref="LoadedPath"/> has a file to hand out before anything has P/Invoked it.
+	///
+	/// macOS creates the audio output during shader warm-up, which is before the first bridge
+	/// P/Invoke, so <see cref="LoadedPath"/> was still empty there and the guest's output was
+	/// dropped with "the host bridge is not loaded" while the game rendered and ran silently.
+	/// </summary>
+	public static bool TryEnsureLoaded(string library)
+	{
+		lock (Gate)
+			if (Loaded.ContainsKey(library))
+				return true;
+
+		if (!library.StartsWith("refii_", StringComparison.Ordinal))
+			return false;
+
+		EnsurePublished();
+		foreach (string candidate in CandidateFiles(library))
+			if (NativeLibrary.TryLoad(candidate, out IntPtr handle))
+			{
+				lock (Gate) Loaded[library] = Path.GetFullPath(candidate);
+				return true;
+			}
+
+		return false;
+	}
+
+	/// <summary>
 	/// The staging folder name for the architecture THIS PROCESS is running as — matching
 	/// REFII_GODOT_ARCH in the root CMakeLists, which stages each architecture's native
 	/// closure into Godot/build/&lt;arch&gt;/bin.
@@ -136,7 +164,14 @@ public static partial class Engine_NativeLibraries
 
 	/// <summary>Platform file name for one of our libraries.</summary>
 	public static string FileNameFor(string library) =>
-		OperatingSystem.IsWindows() ? $"{library}.dll" : $"lib{library}.so";
+		OperatingSystem.IsWindows() ? $"{library}.dll"
+		// macOS ships .dylib, not .so: naming the Linux suffix here made the resolver miss
+		// every library, so the load fell through to the runtime's dyld probing. That still
+		// found the bridge (it is on DYLD_LIBRARY_PATH or in the bundle), but the resolver's
+		// own map stayed empty — and Engine_AudioOutput asks LoadedPath() for the file to
+		// load as a GDExtension, so the guest's audio output was never installed.
+		: OperatingSystem.IsMacOS() ? $"lib{library}.dylib"
+		: $"lib{library}.so";
 
 	private static IEnumerable<string> FileNamesFor(string library)
 	{
@@ -144,6 +179,15 @@ public static partial class Engine_NativeLibraries
 		{
 			yield return $"{library}.dll";
 			yield return $"lib{library}.dll";
+			yield break;
+		}
+
+		if (OperatingSystem.IsMacOS())
+		{
+			yield return $"lib{library}.dylib";
+			yield return $"{library}.dylib";
+			// A dev tree built before this fix may still hold .so symlinks.
+			yield return $"lib{library}.so";
 			yield break;
 		}
 
@@ -163,6 +207,25 @@ public static partial class Engine_NativeLibraries
 		// nothing had published the paths yet. Publish here, where every resolve passes.
 		EnsurePublished();
 
+		bool instance = Engine_Title.InstanceLibraries.Contains(name);
+		if (instance && TryResolveAndroidInstance(name, out IntPtr android))  // the phone's, Engine_NativeLibraries.Android.cs
+			return android;
+
+		foreach (string candidate in CandidateFiles(name))
+			if (NativeLibrary.TryLoad(candidate, out IntPtr handle))
+			{
+				lock (Gate) Loaded[name] = Path.GetFullPath(candidate);
+				return handle;
+			}
+
+		return IntPtr.Zero;
+	}
+
+	/// <summary>
+	/// Every file that could be the library, most recently built first.
+	/// </summary>
+	private static IEnumerable<string> CandidateFiles(string name)
+	{
 		// Several build outputs can each hold a copy, and directory enumeration order is
 		// the filesystem's, not sorted — so "first found" is nondeterministic and can pick
 		// a stale library whose entry points predate the current ABI. Take the most
@@ -171,8 +234,6 @@ public static partial class Engine_NativeLibraries
 		// A TITLE'S INSTANCE comes from its own folder (bin/<Folder>/) and nowhere else: a flat
 		// copy in a build output is another title's, or a build from before the split.
 		bool instance = Engine_Title.InstanceLibraries.Contains(name);
-		if (instance && TryResolveAndroidInstance(name, out IntPtr android))  // the phone's, Engine_NativeLibraries.Android.cs
-			return android;
 		var found = new List<string>();
 		foreach (string searched in CandidateDirectories())
 		{
@@ -185,14 +246,7 @@ public static partial class Engine_NativeLibraries
 			}
 		}
 
-		foreach (string candidate in found.OrderByDescending(File.GetLastWriteTimeUtc))
-			if (NativeLibrary.TryLoad(candidate, out IntPtr handle))
-			{
-				lock (Gate) Loaded[name] = Path.GetFullPath(candidate);
-				return handle;
-			}
-
-		return IntPtr.Zero;
+		return found.OrderByDescending(File.GetLastWriteTimeUtc);
 	}
 
 	/// <summary>
