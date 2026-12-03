@@ -8,6 +8,13 @@ include(cmake/refii_compiler_cache.cmake)
 refii_configure_compiler_cache()
 project(refii LANGUAGES CXX)
 
+# "Unresolved symbols are a link error" is spelled differently by GNU ld and ld64.
+if(APPLE)
+    set(REFII_LINK_NO_UNDEFINED "-Wl,-undefined,error")
+else()
+    set(REFII_LINK_NO_UNDEFINED "-Wl,--no-undefined")
+endif()
+
 if(POLICY CMP0144)
   cmake_policy(SET CMP0144 NEW)
 endif()
@@ -179,7 +186,7 @@ set(REFII_PACKAGE_GENERATED_DIR "${CMAKE_BINARY_DIR}/package/generated")
 set(REFII_PACKAGE_STAMP_DIR "${CMAKE_BINARY_DIR}/package/stamps")
 
 include(CMakeDependentOption)
-set(REFII_SDL3_WINDOW_SUPPORTED OFF)
+set(REFII_SDL3_WINDOW_SUPPORTED ON)
 if((UNIX AND NOT APPLE) OR WIN32)
     set(REFII_SDL3_WINDOW_SUPPORTED ON)
 endif()

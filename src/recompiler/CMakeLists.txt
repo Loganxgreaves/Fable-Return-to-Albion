@@ -61,8 +61,10 @@ endif()
 # Resolved at link time, for the same reason as refii_hostbridge: this is dlopen'd by .NET
 # with lazy binding, and an unresolved reference would end the process on first use with
 # no message.
-if(NOT WIN32)
-    target_link_options(refii_recompiler PRIVATE -Wl,--no-undefined)
+if(APPLE)
+    target_link_options(refii_recompiler PRIVATE -Wl,-undefined,error)
+elseif(NOT WIN32)
+    target_link_options(refii_recompiler PRIVATE ${REFII_LINK_NO_UNDEFINED})
 endif()
 
 # Staged into bin/ by refii_stage_godot (cmake/refii_stage_godot.cmake), which stages the

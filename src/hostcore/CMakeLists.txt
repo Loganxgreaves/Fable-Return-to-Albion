@@ -87,7 +87,7 @@ target_include_directories(refii_hostcore PUBLIC
 function(refii_link_hostcore target)
     target_link_libraries(${target} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,refii_hostcore>")
     if(NOT WIN32)
-        target_link_options(${target} PRIVATE -Wl,--no-undefined)
+        target_link_options(${target} PRIVATE ${REFII_LINK_NO_UNDEFINED})
     endif()
     set_target_properties(${target} PROPERTIES
         CXX_STANDARD 23
@@ -95,3 +95,10 @@ function(refii_link_hostcore target)
         OUTPUT_NAME refii_hostbridge
     )
 endfunction()
+
+# Darwin: <ucontext.h> (used by the fault handling) is gated behind _XOPEN_SOURCE, while
+# _XOPEN_SOURCE on its own narrows the C namespace and hides dladdr/syscall. Defining both
+# gives the full Darwin API level plus the ucontext declarations.
+if(APPLE)
+    target_compile_definitions(refii_hostcore PRIVATE _XOPEN_SOURCE=600 _DARWIN_C_SOURCE=1)
+endif()

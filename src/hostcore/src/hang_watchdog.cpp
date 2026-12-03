@@ -50,6 +50,15 @@
 // instead of hanging itself. SA_RESTART keeps a stalled futex/read restarting after the signal;
 // poll/nanosleep return EINTR regardless, and the stalled thread, if it was in one, sees that.
 
+// Darwin: <ucontext.h> gates the deprecated ucontext routines behind _XOPEN_SOURCE or
+// _DARWIN_C_SOURCE. Use the latter: _XOPEN_SOURCE narrows the namespace and hides
+// dladdr/syscall/... that this file needs.
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
+
+// Darwin's mcontext is a pointer, with the arm64 register file in __ss.
+
 #include "hang_watchdog.h"
 #include "host_abi.h"
 #include "refii_host.h"
@@ -129,6 +138,17 @@ uint64_t MonotonicNs() {
 }
 
 }  // namespace
+
+// Darwin has no SYS_gettid: the 64-bit thread id comes from pthread_threadid_np.
+long HostThreadId() {
+#if defined(__APPLE__)
+    uint64_t tid = 0;
+    ::pthread_threadid_np(nullptr, &tid);
+    return static_cast<long>(tid);
+#else
+    return HostThreadId();
+#endif
+}
 
 void SetGuestTableWriter(GuestTableWriter writer) { g_guest_table_writer = writer; }
 
@@ -306,7 +326,7 @@ void CaptureHandler(int, siginfo_t*, void* context) {
     if (g_capture_armed.load(std::memory_order_acquire) == 0) {
         return;
     }
-    g_capture_tid.store(static_cast<long>(::syscall(SYS_gettid)), std::memory_order_relaxed);
+    g_capture_tid.store(HostThreadId(), std::memory_order_relaxed);
     if (context != nullptr) {
         const auto* uc = static_cast<const ucontext_t*>(context);
 #if defined(__x86_64__)
@@ -315,8 +335,15 @@ void CaptureHandler(int, siginfo_t*, void* context) {
         g_capture_sp.store(static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RSP]),
                            std::memory_order_relaxed);
 #elif defined(__aarch64__)
+#if defined(__APPLE__)
+        g_capture_pc.store(static_cast<uintptr_t>(uc->uc_mcontext->__ss.__pc),
+                           std::memory_order_relaxed);
+        g_capture_sp.store(static_cast<uintptr_t>(uc->uc_mcontext->__ss.__sp),
+                           std::memory_order_relaxed);
+#else
         g_capture_pc.store(static_cast<uintptr_t>(uc->uc_mcontext.pc), std::memory_order_relaxed);
         g_capture_sp.store(static_cast<uintptr_t>(uc->uc_mcontext.sp), std::memory_order_relaxed);
+#endif
 #else
         (void)uc;
 #endif
@@ -361,9 +388,15 @@ void WriteThreadBacktrace(int fd, long tid, bool is_main, const char* label) {
     g_capture_tid.store(0);
     g_capture_done.store(0);
     g_capture_armed.store(1, std::memory_order_release);
+#if defined(__APPLE__)
+    // No tgkill on Darwin, and a tid is not a pthread_t. The watchdog only ever arms for the
+    // main thread (StartFromMainThread), so the non-main path reports "not available".
+    const int sent = is_main ? ::pthread_kill(g_main_pthread, kCaptureSignal) : ESRCH;
+#else
     const int sent = is_main
         ? ::pthread_kill(g_main_pthread, kCaptureSignal)
         : (::syscall(SYS_tgkill, static_cast<long>(::getpid()), tid, kCaptureSignal) == 0 ? 0 : errno);
+#endif
     if (sent != 0) {
         g_capture_armed.store(0);
         Line(fd, "--- %s backtrace: signal failed (%d)\n", label, sent);
@@ -428,6 +461,7 @@ struct LinuxDirent64 {
 
 /// /proc/self/task via getdents64 into a static buffer: no opendir, no malloc.
 void WriteAllThreads(int fd) {
+#if defined(__linux__)
     Append(fd, "--- threads (/proc/self/task): tid comm state wchan syscall vctx nvctx\n");
     const int dir = ::open("/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dir < 0) {
@@ -460,6 +494,9 @@ void WriteAllThreads(int fd) {
     }
     ::close(dir);
     Line(fd, "  %d threads\n", listed);
+#else
+    Append(fd, "--- threads: /proc is not available on this platform\n");
+#endif
 }
 
 /// EVERY OTHER THREAD'S BACKTRACE, for a stall that has lasted. A main thread blocked on a lock
@@ -468,6 +505,7 @@ void WriteAllThreads(int fd) {
 /// holder unknown). One thread at a time through the same handler; the watchdog's own thread is
 /// skipped. Module-relative offsets resolve with addr2line against the module named.
 void WriteOtherThreadBacktraces(int fd) {
+#if defined(__linux__)
     Append(fd, "--- every other thread's backtrace:\n");
     const int dir = ::open("/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dir < 0) {
@@ -493,7 +531,7 @@ void WriteOtherThreadBacktraces(int fd) {
     }
     ::close(dir);
 
-    const long self = static_cast<long>(::syscall(SYS_gettid));
+    const long self = HostThreadId();
     const long main_tid = g_main_tid.load();
     for (int i = 0; i < count; ++i) {
         if (tids[i] == self || tids[i] == main_tid) {
@@ -505,6 +543,9 @@ void WriteOtherThreadBacktraces(int fd) {
         std::snprintf(label, sizeof(label), "thread %ld %s", tids[i], comm);
         WriteThreadBacktrace(fd, tids[i], false, label);
     }
+#else
+    Append(fd, "--- other thread backtraces: /proc is not available on this platform\n");
+#endif
 }
 
 // --------------------------------------------------------------------------- the report
@@ -701,7 +742,7 @@ void StartFromMainThread() {
         return;
     }
     g_main_pthread = ::pthread_self();
-    g_main_tid.store(static_cast<long>(::syscall(SYS_gettid)));
+    g_main_tid.store(HostThreadId());
     g_watchdog_start_ns = MonotonicNs();
     ResolveLogDir();
     {

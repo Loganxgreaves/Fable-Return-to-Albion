@@ -4,6 +4,15 @@
 // exception, no log line and no exit status. These name the reason before the process goes,
 // and keep the guest's own fault handling and .NET's in the order each needs.
 
+// Darwin: <ucontext.h> gates the deprecated ucontext routines behind _XOPEN_SOURCE or
+// _DARWIN_C_SOURCE. Use the latter: _XOPEN_SOURCE narrows the namespace and hides
+// dladdr/syscall/... that this file needs.
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
+
+// Darwin's mcontext is a pointer, with the arm64 register file in __ss.
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -334,7 +343,11 @@ uintptr_t ProgramCounter(void* context) {
 #if defined(__x86_64__)
     return static_cast<uintptr_t>(ucontext->uc_mcontext.gregs[REG_RIP]);
 #elif defined(__aarch64__)
+#if defined(__APPLE__)
+    return static_cast<uintptr_t>(ucontext->uc_mcontext->__ss.__pc);
+#else
     return static_cast<uintptr_t>(ucontext->uc_mcontext.pc);
+#endif
 #else
     (void)ucontext;
     return 0;
@@ -438,6 +451,18 @@ void Chain(int sig, const struct sigaction& to, siginfo_t* info, void* context) 
 /// so the link register still holds its caller. Returning through sigreturn restores the mask.
 bool FixupGuardedCopy(void* context) {
     auto* ucontext = static_cast<ucontext_t*>(context);
+#if defined(__APPLE__)
+    // Darwin: mcontext is a pointer; arm64 stores x0..x28 in __x[], the frame pointer in
+    // __fp and the link register in __lr (the non-Apple code reads regs[30] for LR).
+    const uintptr_t pc = static_cast<uintptr_t>(ucontext->uc_mcontext->__ss.__pc);
+    if (pc < reinterpret_cast<uintptr_t>(&refii_guarded_copy) ||
+        pc >= reinterpret_cast<uintptr_t>(refii_guarded_copy_end)) {
+        return false;
+    }
+    ucontext->uc_mcontext->__ss.__x[0] = 0;
+    ucontext->uc_mcontext->__ss.__pc = ucontext->uc_mcontext->__ss.__lr;
+    return true;
+#else
     const uintptr_t pc = static_cast<uintptr_t>(ucontext->uc_mcontext.pc);
     if (pc < reinterpret_cast<uintptr_t>(&refii_guarded_copy) ||
         pc >= reinterpret_cast<uintptr_t>(refii_guarded_copy_end)) {
@@ -446,6 +471,7 @@ bool FixupGuardedCopy(void* context) {
     ucontext->uc_mcontext.regs[0] = 0;
     ucontext->uc_mcontext.pc = ucontext->uc_mcontext.regs[30];
     return true;
+#endif
 }
 #endif
 

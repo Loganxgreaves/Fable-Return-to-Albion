@@ -39,7 +39,7 @@ set_target_properties(refiii_vfs PROPERTIES
 )
 
 if(NOT WIN32)
-    target_link_options(refiii_vfs PRIVATE -Wl,--no-undefined)
+    target_link_options(refiii_vfs PRIVATE ${REFII_LINK_NO_UNDEFINED})
 endif()
 
 if(WIN32)

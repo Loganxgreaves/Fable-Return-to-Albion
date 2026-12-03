@@ -31,6 +31,10 @@
 #include <mutex>
 #include <thread>
 
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -90,6 +94,14 @@ bool GuardedRead(const void* src, void* dst, size_t size) {
   SIZE_T copied = 0;
   return ::ReadProcessMemory(::GetCurrentProcess(), src, dst, size, &copied) != 0 &&
          copied == size;
+#elif defined(__APPLE__)
+  // process_vm_readv is Linux-only. mach_vm_read_overwrite is its equivalent and, like it,
+  // reports a bad range instead of taking the SIGBUS a plain copy would.
+  mach_vm_size_t out_size = 0;
+  const kern_return_t kr = ::mach_vm_read_overwrite(
+      ::mach_task_self(), reinterpret_cast<mach_vm_address_t>(src),
+      static_cast<mach_vm_size_t>(size), reinterpret_cast<mach_vm_address_t>(dst), &out_size);
+  return kr == KERN_SUCCESS && out_size == size;
 #else
   struct iovec local{dst, size};
   struct iovec remote{const_cast<void*>(src), size};

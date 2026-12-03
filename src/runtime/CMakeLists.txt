@@ -103,8 +103,11 @@ set_target_properties(refii_runtime PROPERTIES
 
 # Closed over the runtime: a reference to a title's symbol is a link error here, not a lazy
 # binding that ends the process the first time it runs.
-if(NOT WIN32)
-    target_link_options(refii_runtime PRIVATE -Wl,--no-undefined)
+if(APPLE)
+    # ld64 spelling of "unresolved symbols are an error".
+    target_link_options(refii_runtime PRIVATE -Wl,-undefined,error)
+elseif(NOT WIN32)
+    target_link_options(refii_runtime PRIVATE ${REFII_LINK_NO_UNDEFINED})
 endif()
 
 if(WIN32)

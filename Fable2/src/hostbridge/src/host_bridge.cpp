@@ -9,6 +9,17 @@
 // the feeds that read Fable 2's guest, the no-GPU stand-in its D3D needs, and its part of the
 // core's lifecycle (TitleCallbacks, registered at the end of this file).
 
+// Darwin: <ucontext.h> (pulled in by the guest fault handling) is gated behind _XOPEN_SOURCE;
+// that macro alone narrows the C namespace, so _DARWIN_C_SOURCE keeps the full API level too.
+#if defined(__APPLE__)
+#if !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 600
+#endif
+#if !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
+#endif
+
 #include <algorithm>
 #include "core/guest_build.h"
 #include <atomic>

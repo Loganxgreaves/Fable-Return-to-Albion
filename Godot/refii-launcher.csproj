@@ -1,4 +1,4 @@
-<Project Sdk="Godot.NET.Sdk/4.7.1">
+<Project Sdk="Godot.NET.Sdk/4.7.2">
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <!-- Android export uses the supported Mono runtime pack; desktop remains .NET 8. -->
@@ -67,24 +67,14 @@
     <RefiiBuildCacheOutDir>$(MSBuildThisFileDirectory)../out/cache/build-tool/bin</RefiiBuildCacheOutDir>
     <RefiiBuildCacheDll>$(RefiiBuildCacheOutDir)/Refii.BuildCache.dll</RefiiBuildCacheDll>
   </PropertyGroup>
-  <Target Name="EnsureRefiiBuildCacheTool"
-          Inputs="@(RefiiBuildCacheSources)"
-          Outputs="$(RefiiBuildCacheDll)">
-    <Exec Command="dotnet build &quot;$(MSBuildThisFileDirectory)../tools/build_cache/Refii.BuildCache.csproj&quot; -c Release -o &quot;$(RefiiBuildCacheOutDir)&quot; --nologo -v q"
-          StandardOutputImportance="Normal"
-          StandardErrorImportance="High" />
+  <Target Name="EnsureRefiiBuildCacheTool" Inputs="@(RefiiBuildCacheSources)" Outputs="$(RefiiBuildCacheDll)">
+    <Exec Command="dotnet build &quot;$(MSBuildThisFileDirectory)../tools/build_cache/Refii.BuildCache.csproj&quot; -c Release -o &quot;$(RefiiBuildCacheOutDir)&quot; --nologo -v q" StandardOutputImportance="Normal" StandardErrorImportance="High" />
   </Target>
-  <Target Name="RunTestsAfterBuild"
-          AfterTargets="Build"
-          DependsOnTargets="EnsureRefiiBuildCacheTool"
-          Condition="'$(REFII_NO_TESTS)' != '1' and '$(IsTesting)' != 'true' and '$(VSTestSessionCorrelationId)' == '' and '$(Configuration)' != 'ExportDebug' and '$(Configuration)' != 'ExportRelease'">
+  <Target Name="RunTestsAfterBuild" AfterTargets="Build" DependsOnTargets="EnsureRefiiBuildCacheTool" Condition="'$(REFII_NO_TESTS)' != '1' and '$(IsTesting)' != 'true' and '$(VSTestSessionCorrelationId)' == '' and '$(Configuration)' != 'ExportDebug' and '$(Configuration)' != 'ExportRelease'">
     <PropertyGroup>
       <RefiiGodotBin Condition="'$(GODOT_BIN)' != ''">$(GODOT_BIN)</RefiiGodotBin>
       <RefiiGodotBin Condition="'$(RefiiGodotBin)' == ''">@(RefiiPinnedGodot->'%(FullPath)')</RefiiGodotBin>
     </PropertyGroup>
-    <Exec Command="dotnet &quot;$(RefiiBuildCacheDll)&quot; test-gate --repo-root &quot;$(MSBuildThisFileDirectory)..&quot; --project-dir &quot;$(MSBuildThisFileDirectory).&quot; --test-csproj &quot;$(MSBuildThisFileDirectory)tests/Refii.Tests/Refii.Tests.csproj&quot; --config &quot;$(Configuration)&quot; --godot-bin &quot;$(RefiiGodotBin)&quot;"
-          EnvironmentVariables="GODOT_BIN=$(RefiiGodotBin);REFII_NO_TESTS=1"
-          StandardOutputImportance="High"
-          StandardErrorImportance="High" />
+    <Exec Command="dotnet &quot;$(RefiiBuildCacheDll)&quot; test-gate --repo-root &quot;$(MSBuildThisFileDirectory)..&quot; --project-dir &quot;$(MSBuildThisFileDirectory).&quot; --test-csproj &quot;$(MSBuildThisFileDirectory)tests/Refii.Tests/Refii.Tests.csproj&quot; --config &quot;$(Configuration)&quot; --godot-bin &quot;$(RefiiGodotBin)&quot;" EnvironmentVariables="GODOT_BIN=$(RefiiGodotBin);REFII_NO_TESTS=1" StandardOutputImportance="High" StandardErrorImportance="High" />
   </Target>
 </Project>

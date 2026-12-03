@@ -89,6 +89,12 @@ target_link_libraries(rexruntime
         mspack
         xxHash::xxhash
 )
+# macOS: the Rust netplay module (if-watch via system_configuration) needs the
+# SystemConfiguration framework for SCDynamicStoreCreateWithOptions.
+if(APPLE)
+    target_link_libraries(rexruntime PRIVATE "-framework SystemConfiguration")
+endif()
+
 
 if(REXGLUE_ENABLE_TRACY)
     # TARGET_NAME is what tells install(EXPORT) this text is a target to
