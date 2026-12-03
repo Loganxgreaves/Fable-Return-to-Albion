@@ -23,6 +23,7 @@ public static partial class Engine_TexCompression
 
     private static int _compressed;
     private static int _failed;
+    private static readonly System.Collections.Generic.Dictionary<string, int> Rejected = new();
     private static long _bytesIn;
     private static long _bytesOut;
 
@@ -36,33 +37,60 @@ public static partial class Engine_TexCompression
         // re-read their images (they legitimately convert to Rgba8 later), and compressing those broke
         // the front end outright: the main menu never became pressable. World geometry is also where
         // the bandwidth is — a menu frame is a few small images, a region is 1,000 textures and 200 MB.
-        if (!Enabled || !world || image is null || image.IsEmpty())
+        if (!Enabled || image is null || image.IsEmpty())
         {
+            return false;
+        }
+
+        if (!world)
+        {
+            Note("not-world");
             return false;
         }
 
         // Already-compressed formats pass through untouched; 8-bit unorm formats are taken and
         // widened, since the BC decode produces Rgb8 for opaque BC1 art and that is most of the
         // library. Anything else (HDR, float, index) is left alone.
-        if (image.IsCompressed())
+        // ALREADY COMPRESSED IS THE BIGGEST CASE, not a reason to skip: the game's art arrives as
+        // DXT1/DXT5/RGTC (1,089 of them in one region), Apple cannot sample BC, so those are
+        // decompressed to RGBA8 at upload — 4 bytes a sample for art that shipped at 0.5. They are
+        // transcoded here instead: decompress, then ASTC.
+        if (image.IsCompressed() && image.GetWidth() >= 32 && image.GetHeight() >= 32)
         {
-            return false;
+            Note("transcode:" + image.GetFormat());
+            return true;
         }
 
         Image.Format format = image.GetFormat();
-        if (format != Image.Format.Rgba8 && format != Image.Format.Rgb8)
+        if (!image.IsCompressed() && format != Image.Format.Rgba8 && format != Image.Format.Rgb8)
         {
+            Note("format:" + format);
             return false;
         }
 
         // Small images (glyph atlases, 4×4 whites) gain nothing and cost a block per row of waste.
-        return image.GetWidth() >= 32 && image.GetHeight() >= 32;
+        if (image.GetWidth() < 32 || image.GetHeight() < 32)
+        {
+            Note("small");
+            return false;
+        }
+
+        return true;
     }
 
     /// <summary>
     /// The image in a compressed format, or null when it should be uploaded as it is. The returned image
     /// is private to the caller; the source is never modified.
     /// </summary>
+    /// <summary>Counts a refusal by reason, so the log says why nothing compressed.</summary>
+    private static void Note(string reason)
+    {
+        lock (Rejected)
+        {
+            Rejected[reason] = Rejected.TryGetValue(reason, out int n) ? n + 1 : 1;
+        }
+    }
+
     public static Image? TryCompress(Image image, bool world)
     {
         if (!Wants(image, world))
@@ -74,6 +102,18 @@ public static partial class Engine_TexCompression
         Image copy = (Image)image.Duplicate();
         try
         {
+            if (copy.IsCompressed())
+            {
+                Error opened = copy.Decompress();
+                if (opened != Error.Ok)
+                {
+                    _failed++;
+                    Note("decompress-failed:" + image.GetFormat());
+                    copy.Dispose();
+                    return null;
+                }
+            }
+
             if (copy.GetFormat() != Image.Format.Rgba8)
             {
                 // Compress takes Rgba8; widening an 8-bit image is a copy, not a decode.
@@ -122,7 +162,17 @@ public static partial class Engine_TexCompression
         }
 
         double ratio = _bytesOut > 0 ? (double)_bytesIn / _bytesOut : 0.0;
+        string refused;
+        lock (Rejected)
+        {
+            var parts = new System.Collections.Generic.List<string>();
+            foreach (var pair in Rejected)
+            {
+                parts.Add($"{pair.Key}={pair.Value:N0}");
+            }
+            refused = parts.Count == 0 ? "nothing refused" : "refused " + string.Join(", ", parts);
+        }
         return $"{Mode}: {_compressed:N0} compressed, {_failed:N0} left raw, " +
-               $"{_bytesIn / (1024.0 * 1024.0):N0} MB -> {_bytesOut / (1024.0 * 1024.0):N0} MB ({ratio:0.0}x)";
+               $"{_bytesIn / (1024.0 * 1024.0):N0} MB -> {_bytesOut / (1024.0 * 1024.0):N0} MB ({ratio:0.0}x); {refused}";
     }
 }
