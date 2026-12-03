@@ -607,12 +607,12 @@ public partial class GameWorld : Node3D
 
 		if (!PumpRegionRetirement()) return;
 
-		FollowGuestIntoTheWorld();
+		using (Refii.Core.Engine_FramePhases.Measure("w.follow")) FollowGuestIntoTheWorld();
 		if (HasActiveWorld)
 		{
 			System.Threading.Interlocked.Increment(ref _activeWorldFrames);
 		}
-		ReleaseWhenPropsHaveStreamed();
+		using (Refii.Core.Engine_FramePhases.Measure("w.release")) ReleaseWhenPropsHaveStreamed();
 		if (_cachedRootViewport is null || !GodotObject.IsInstanceValid(_cachedRootViewport))
 		{
 			_cachedRootViewport = GetViewport();
@@ -627,9 +627,9 @@ public partial class GameWorld : Node3D
 		}
 		UpdateGuestLoadFreeze();
 		Refii.Core.Engine_ServerSyncs.LoadCoverActive = CoverHeld;
-		PumpDeferredCompaction();
-		PumpLohHighWatermark();
-		TraceEntities();
+		using (Refii.Core.Engine_FramePhases.Measure("w.compaction")) PumpDeferredCompaction();
+		using (Refii.Core.Engine_FramePhases.Measure("w.loh")) PumpLohHighWatermark();
+		using (Refii.Core.Engine_FramePhases.Measure("w.trace")) TraceEntities();
 		if (Engine_TitleGame.Active.ApplyCamera(_camera))
 		{
 			_cameraDirty = true;
