@@ -944,7 +944,8 @@ public static class Engine_TexLibrary
 			$"[tex] library {live:N0} live, {enhanced:N0} enhanced, {orm:N0} orm, " +
 			$"{cubes:N0} cube(s), {queued:N0} queued, " +
 			$"{System.Threading.Volatile.Read(ref _compressFailures):N0} uncompressed " +
-			$"(BC unavailable), backend {Engine_TexEnhance.BackendId}");
+			$"(BC unavailable), backend {Engine_TexEnhance.BackendId}; " +
+			Refii.Models.Engine_TexCompression.Describe());
 		Engine_TexCache.Report();
 		AndroidTexSourceKeys.Report();
 		AndroidTexUploadCache.Report();
