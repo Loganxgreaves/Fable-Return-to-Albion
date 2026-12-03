@@ -1991,7 +1991,43 @@ public partial class GameWorld : Node3D
 		System.TimeSpan mountPause = System.GC.GetTotalPauseDuration();
 		Dx12Skip3dMask skip3d = ResolveDx12Skip3d();
 		ApplyDx12Skip3d(region, skip3d);
+		// WHICH CHILD COSTS THE TREE ENTRY. `AddChild(region)` enters ~1000 nodes in one call and
+		// was measured at 2543 ms of a 2572 ms frame (w.follow), but not what inside it is heavy:
+		// if the cost is spread across hundreds of small nodes it can be budgeted over frames, and
+		// if one child (terrain) owns nearly all of it that fix cannot work and the terrain needs
+		// subdividing instead. Mount them one at a time and say so.
+		System.Collections.Generic.List<Node> children = new();
+		foreach (Node child in region.GetChildren())
+		{
+			children.Add(child);
+		}
+
+		foreach (Node child in children)
+		{
+			region.RemoveChild(child);
+		}
+
 		AddChild(region);
+		var mountCosts = new System.Collections.Generic.List<(string Name, double Ms)>(children.Count);
+		double shellMs = System.Diagnostics.Stopwatch.GetElapsedTime(mountFrom).TotalMilliseconds;
+		foreach (Node child in children)
+		{
+			long one = System.Diagnostics.Stopwatch.GetTimestamp();
+			region.AddChild(child);
+			mountCosts.Add((child.Name.ToString(), System.Diagnostics.Stopwatch.GetElapsedTime(one).TotalMilliseconds));
+		}
+
+		{
+			double total = 0.0;
+			foreach ((string _, double ms) in mountCosts)
+			{
+				total += ms;
+			}
+			mountCosts.Sort((a, b) => b.Ms.CompareTo(a.Ms));
+			string worst = string.Join(", ", mountCosts.ConvertAll(c => $"{c.Name} {c.Ms:0.#}").GetRange(0, System.Math.Min(6, mountCosts.Count)));
+			GD.Print($"[game-world] tree entry: shell {shellMs:0.#} ms, {mountCosts.Count} child(ren) {total:0.#} ms, worst: {worst}");
+		}
+
 		Refii.Core.Engine_FramePhases.ArmDrawTrace("mount", 2);
 		double mountTreeMs = System.Diagnostics.Stopwatch.GetElapsedTime(mountFrom).TotalMilliseconds;
 		Refii.Models.Engine_ClassicLoad.Begin(region);
