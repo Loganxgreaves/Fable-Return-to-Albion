@@ -189,13 +189,7 @@ public static class Engine_TextureUpload
             return AndroidTextureUpload.CreateTexture(image, world);
         }
 
-        // COMPRESSED WHEN THE PLATFORM NEEDS IT. Apple Silicon has no BC, so without this every
-        // texture is uploaded as RGBA8 at 4 bytes a sample (see Engine_TexCompression). The image is
-        // caller-owned, so the compressed copy is made beside it and disposed once uploaded.
-        Image? compressed = Refii.Models.Engine_TexCompression.TryCompress(image, world);
-        Image toUpload = compressed ?? image;
-        ImageTexture created = ImageTexture.CreateFromImage(toUpload);
-        compressed?.Dispose();
+        ImageTexture created = ImageTexture.CreateFromImage(image);
         if (!Refii.Core.Engine_RdHealth.CheckTextureValid(
                 created.GetRid(), "Engine_TextureUpload.CreateTexture", verifyRdBacking: VerifyRdBackingOnCallerThread))
         {
@@ -247,53 +241,26 @@ public static class Engine_TextureUpload
                 return;
             }
 
-            // A TEXTURE'S IMAGE FORMAT CANNOT CHANGE ON AN UPDATE: "The new image format must match
-            // the texture's image format." So the uploaded image takes whichever format the texture
-            // already has — compressed when this path compressed it at creation, the source when it
-            // did not — and an image that can match neither is skipped rather than scrambling the
-            // texture it was meant to refresh.
-            Image? compressed = Refii.Models.Engine_TexCompression.TryCompress(image, world);
-            Image.Format existing = texture.GetFormat();
-            Image target = image;
-            if (compressed is not null && compressed.GetFormat() == existing)
+            bool updatedInPlace = false;
+            if (CanUpdateInPlace(texture, image))
             {
-                target = compressed;
+                texture.Update(image);
+                updatedInPlace = true;
             }
-            else if (image.GetFormat() != existing)
+            else if (!allowD3D12Replace && IsD3D12Driver && texture.GetWidth() > 0 && texture.GetHeight() > 0)
             {
-                compressed?.Dispose();
                 return;
             }
-
-            try
+            else
             {
-                bool updatedInPlace = false;
-                if (CanUpdateInPlace(texture, target))
-                {
-                    texture.Update(target);
-                    updatedInPlace = true;
-                }
-                else if (!allowD3D12Replace && IsD3D12Driver && texture.GetWidth() > 0 && texture.GetHeight() > 0)
-                {
-                    return;
-                }
-                else
-                {
-                    texture.SetImage(target);
-                    Layouts.AddOrUpdate(texture, new UploadLayout(
-                        target.GetWidth(), target.GetHeight(), target.GetFormat(), target.HasMipmaps()));
-                }
-
-                _ = Refii.Core.Engine_RdHealth.CheckTextureValid(
-                    texture.GetRid(), "Engine_TextureUpload.SetImage",
-                    verifyRdBacking: ShouldVerifyRdBackingOnSetImage(updatedInPlace, VerifyRdBackingOnCallerThread));
+                texture.SetImage(image);
+                Layouts.AddOrUpdate(texture, new UploadLayout(
+                    image.GetWidth(), image.GetHeight(), image.GetFormat(), image.HasMipmaps()));
             }
-            finally
-            {
-                compressed?.Dispose();
-            }
-            return;
 
+            _ = Refii.Core.Engine_RdHealth.CheckTextureValid(
+                texture.GetRid(), "Engine_TextureUpload.SetImage",
+                verifyRdBacking: ShouldVerifyRdBackingOnSetImage(updatedInPlace, VerifyRdBackingOnCallerThread));
         });
     }
 
