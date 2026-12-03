@@ -723,6 +723,13 @@ target_include_directories(refii_generated
 if(EXISTS "${REFII_REXGLUE_SHADOW_DIR}/include")
     target_include_directories(refii_generated BEFORE PUBLIC "${REFII_REXGLUE_SHADOW_DIR}/include")
 endif()
+# The runtime's include directory must win over BOTH SDK copies, for the same reason
+# src/payload/CMakeLists.txt states for refii_payload_core: it carries the payload's
+# rex/thread/mutex.h. The generated code calls REX_ENTER_GLOBAL_LOCK(), so it has to see the
+# declaration that matches the definition it links against. Without this it inlined
+# std::recursive_mutex::lock() while the definition returns the bridged (empty) type, which
+# reads an uninitialised pthread mutex and aborts with EINVAL on macOS.
+target_include_directories(refii_generated BEFORE PUBLIC ${REFII_RUNTIME_INCLUDE_DIRS})
 target_link_libraries(refii_generated
     PUBLIC
         refii_core
