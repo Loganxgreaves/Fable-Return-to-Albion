@@ -992,6 +992,12 @@ public partial class GameWorld : Node3D
 		// step, and either one left for play is a main-thread apply in the middle of it.
 		bool propsPending = (total > 0 && done < total) || settling > 0;
 
+		// A STAGED MOUNT COUNTS AS PENDING. The entity container fills the tree over frames; releasing
+		// on the props alone would hand the guest a world whose entities are still arriving — the
+		// same failure the props hold exists to prevent ("a screenshot of bare ground under a white
+		// sky"), one container further in.
+		bool mountPending = _mountRegion is not null;
+
 		// AND THE ENTITIES, AND THEN A FEW FRAMES. Props streamed is not "the world is there":
 		// entity meshes build off-thread, the static copies reconcile against them, and the
 		// first draw of every material compiles its pipeline. All of it happens under the
@@ -1005,7 +1011,7 @@ public partial class GameWorld : Node3D
 			_entities is { } feed && !feed.ReadyForRelease;
 		// THE CLASSIC SHADERS, last: every composition compiled and every light-group shape the
 		// placed fixtures can produce built, so play composes and compiles nothing.
-		string classicWait = Refii.Models.Engine_ClassicLoad.Pump(!propsPending && !entitiesPending);
+		string classicWait = Refii.Models.Engine_ClassicLoad.Pump(!propsPending && !entitiesPending && !mountPending);
 		// THEN THE LIGHT-COUNT PIPELINES (`android_pipeline_warmup`, Mobile only): every surface
 		// the level holds drawn beside the camera under each light count play can give it.
 		bool uploadsPending = Refii.Core.Engine_ServerSyncs.PendingUploadCount > 0;
@@ -1525,6 +1531,29 @@ public partial class GameWorld : Node3D
 	/// </summary>
 	private Node3D? _builtRegion;
 
+	/// <summary>
+	/// A MOUNT WHOSE ENTITY CONTAINER IS STILL FILLING THE TREE.
+	///
+	/// The region's `Entities` child is 98.8% of the tree-entry cost (2505.8 ms of 2536.1 measured
+	/// at the Slack Wood boundary), so it is mounted as an empty shell and its children land a few
+	/// per frame. The completion that follows needs them — `Engine_StaticTwins.Build` indexes those
+	/// records to retire ghosts, and `GameEntities` retires from that map — so it waits here.
+	/// </summary>
+	private Node3D? _mountRegion;
+	private Node? _mountEntities;
+	private readonly System.Collections.Generic.List<Node> _mountPending = new();
+	private int _mountCursor;
+	private int _mountMoved;
+	private int _mountFrames;
+	private HostBridge.StartLevel _mountStart;
+	private Dx12Skip3dMask _mountSkip3d;
+	private long _mountFrom;
+	private System.TimeSpan _mountPause;
+	private double _mountTreeMs;
+
+	/// <summary>Per-frame time the staged entity children may spend entering the tree.</summary>
+	private const double EntityMountBudgetMs = 4.0;
+
 	private string _buildError = string.Empty;
 
 	/// <summary>"World/Level" the in-flight build was started for, so its completion cannot be
@@ -1667,6 +1696,23 @@ public partial class GameWorld : Node3D
 				_torndownKey = 0u;
 			}
 
+			return;
+		}
+
+		// A STAGED MOUNT IN PROGRESS: keep filling the entity container, and only then run the
+		// completion (static twins, the retirement feed, the classic load hold). Nothing below may
+		// run early — StaticTwins.Build indexes the very children still being added.
+		if (_mountRegion is { } staging)
+		{
+			if (!PumpStagedEntities())
+			{
+				return;
+			}
+
+			GD.Print($"[game-world] staged mount drained: {_mountMoved} entity child(ren) over " +
+				$"{_mountFrames} frame(s)");
+			FinishRegionMount(staging, _mountStart, _mountSkip3d, _mountFrom, _mountPause, _mountTreeMs);
+			ClearStagedMount();
 			return;
 		}
 
@@ -2010,9 +2056,25 @@ public partial class GameWorld : Node3D
 		AddChild(region);
 		var mountCosts = new System.Collections.Generic.List<(string Name, double Ms)>(children.Count);
 		double shellMs = System.Diagnostics.Stopwatch.GetElapsedTime(mountFrom).TotalMilliseconds;
+		ClearStagedMount();
 		foreach (Node child in children)
 		{
 			long one = System.Diagnostics.Stopwatch.GetTimestamp();
+
+			// THE ENTITY CONTAINER GOES IN EMPTY. Its children are what cost the 2.5 s; they are
+			// taken out here and moved in from PumpStagedEntities a few milliseconds at a time,
+			// under the guest's own loading screen.
+			if (child.Name == "Entities" && child.GetChildCount() > 0)
+			{
+				foreach (Node grandchild in child.GetChildren())
+				{
+					child.RemoveChild(grandchild);
+					_mountPending.Add(grandchild);
+				}
+
+				_mountEntities = child;
+			}
+
 			region.AddChild(child);
 			mountCosts.Add((child.Name.ToString(), System.Diagnostics.Stopwatch.GetElapsedTime(one).TotalMilliseconds));
 		}
@@ -2030,6 +2092,31 @@ public partial class GameWorld : Node3D
 
 		Refii.Core.Engine_FramePhases.ArmDrawTrace("mount", 2);
 		double mountTreeMs = System.Diagnostics.Stopwatch.GetElapsedTime(mountFrom).TotalMilliseconds;
+		// A STAGED MOUNT: `Entities` is in as an empty shell and its children are still landing.
+		// Everything below them needs is deferred to FinishRegionMount, run once the queue drains
+		// (see the pump at the top of FollowGuestIntoTheWorld). The guest is held in its own
+		// loading screen throughout, so this costs loading time, not a frozen street.
+		if (_mountPending.Count > 0)
+		{
+			_mountRegion = region;
+			_mountStart = start;
+			_mountSkip3d = skip3d;
+			_mountFrom = mountFrom;
+			_mountPause = mountPause;
+			_mountTreeMs = mountTreeMs;
+			GD.Print($"[game-world] staging {_mountPending.Count} entity child(ren) into the tree " +
+				$"at {EntityMountBudgetMs:0} ms a frame; the hold stays until they land");
+			PumpStagedEntities();
+			return;
+		}
+
+		FinishRegionMount(region, start, skip3d, mountFrom, mountPause, mountTreeMs);
+	}
+
+	/// <summary>The steps that must follow the region being fully in the tree.</summary>
+	private void FinishRegionMount(Node3D region, HostBridge.StartLevel start, Dx12Skip3dMask skip3d,
+		long mountFrom, System.TimeSpan mountPause, double mountTreeMs)
+	{
 		Refii.Models.Engine_ClassicLoad.Begin(region);
 		Refii.Models.Engine_PipelineWarmup.Begin();
 
@@ -2117,6 +2204,51 @@ public partial class GameWorld : Node3D
 	}
 
 	/// <summary>
+	/// Moves staged entity children into the tree, a few milliseconds a frame. False while any
+	/// remain. One child always moves, so a single expensive one cannot livelock the queue.
+	/// </summary>
+	private bool PumpStagedEntities()
+	{
+		if (_mountEntities is not { } parent || !GodotObject.IsInstanceValid(parent))
+		{
+			return true;
+		}
+
+		_mountFrames++;
+		long start = System.Diagnostics.Stopwatch.GetTimestamp();
+		int moved = 0;
+		while (_mountCursor < _mountPending.Count)
+		{
+			if (moved > 0 && System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds >= EntityMountBudgetMs)
+			{
+				break;
+			}
+
+			Node child = _mountPending[_mountCursor++];
+			if (GodotObject.IsInstanceValid(child))
+			{
+				parent.AddChild(child);
+			}
+
+			moved++;
+		}
+
+		_mountMoved += moved;
+		return _mountCursor >= _mountPending.Count;
+	}
+
+	/// <summary>Forgets a staged mount. Callers free the staged nodes first when tearing down.</summary>
+	private void ClearStagedMount()
+	{
+		_mountRegion = null;
+		_mountEntities = null;
+		_mountPending.Clear();
+		_mountCursor = 0;
+		_mountMoved = 0;
+		_mountFrames = 0;
+	}
+
+	/// <summary>
 	/// Frees the standing region so the next one can be built.
 	///
 	/// BOTH NODES, and the entity feed FIRST. `GameEntities` holds the region's static-twin
@@ -2135,6 +2267,20 @@ public partial class GameWorld : Node3D
 	/// </summary>
 	private void TearDownRegion()
 	{
+		// STAGED ENTITY CHILDREN ARE ORPHANS: they were taken out of the container that is about to
+		// be freed, so nothing else owns them.
+		if (_mountPending.Count > 0)
+		{
+			foreach (Node staged in _mountPending)
+			{
+				if (GodotObject.IsInstanceValid(staged))
+				{
+					staged.QueueFree();
+				}
+			}
+		}
+
+		ClearStagedMount();
 		Refii.Level.Engine_PropStreamer.StopAll();
 
 		bool android = Refii.Core.Engine_Platform.IsAndroid;
